@@ -27,31 +27,30 @@ Severity scale: **Critical**, **High**, **Medium**, **Low**.
 18. [C-26 — Frontend request fan-out and stale-time configuration](#c-26)
 19. [C-27 — Test coverage is effectively absent](#c-27)
 20. [C-28 — Deployment, configuration, and environment handling gaps (partially resolved)](#c-28)
-21. [C-29 — `UserPrincipal` hardcodes `ROLE_USER` authority regardless of assigned role](#c-29)
-22. [C-30 — Unbounded in-memory operations and entity serialization risks](#c-30)
+21. [C-30 — Unbounded in-memory operations and entity serialization risks](#c-30)
 
 **Potential risks**
-23. [P-01 — Modularity test failure is inferred, not executed](#p-01)
-24. [P-02 — WebSocket handshake authentication and delivery unverified](#p-02)
-25. [P-03 — `joined_date` mapping behavior](#p-03)
-26. [P-04 — Open Session in View masks lazy-loading bugs](#p-04)
-27. [P-05 — Frontend optimistic/error state and 401 handling](#p-05)
-28. [P-06 — Test/build environment requirements](#p-06)
-29. [P-07 — Generic type/JSON serialization cycles when entities change](#p-07)
+22. [P-01 — Modularity test failure is inferred, not executed](#p-01)
+23. [P-02 — WebSocket handshake authentication and delivery unverified](#p-02)
+24. [P-03 — `joined_date` mapping behavior](#p-03)
+25. [P-04 — Open Session in View masks lazy-loading bugs](#p-04)
+26. [P-05 — Frontend optimistic/error state and 401 handling](#p-05)
+27. [P-06 — Test/build environment requirements](#p-06)
+28. [P-07 — Generic type/JSON serialization cycles when entities change](#p-07)
 
 **Optional improvements**
-30. [O-01 — Replace entity-accepting/returning endpoints with request/response DTOs and Bean Validation](#o-01)
-31. [O-02 — Adopt Spring Modulith events for decoupling notifications](#o-02)
-32. [O-03 — Introduce database migrations (Flyway/Liquibase)](#o-03)
-33. [O-04 — CI/CD and quality gates](#o-04)
-34. [O-05 — Frontend performance cleanup](#o-05)
-35. [O-06 — Observability and operations](#o-06)
+29. [O-01 — Replace entity-accepting/returning endpoints with request/response DTOs and Bean Validation](#o-01)
+30. [O-02 — Adopt Spring Modulith events for decoupling notifications](#o-02)
+31. [O-03 — Introduce database migrations (Flyway/Liquibase)](#o-03)
+32. [O-04 — CI/CD and quality gates](#o-04)
+33. [O-05 — Frontend performance cleanup](#o-05)
+34. [O-06 — Observability and operations](#o-06)
 
 ---
 
 ## 0. Changes applied after the initial audit
 
-Fully resolved findings (C-02, C-04, C-06, C-07, C-08, C-11, C-24, C-25, C-31) were removed from the findings list below so the report shows only open work. Partially resolved findings remain with notes on what was done and what is left.
+Fully resolved findings (C-02, C-04, C-06, C-07, C-08, C-11, C-24, C-25, C-29, C-31) were removed from the findings list below so the report shows only open work. Partially resolved findings remain with notes on what was done and what is left.
 
 - **OpenFeign removal (documentation):** The unused OpenFeign mention was removed from `README.md`. No Feign dependency or client exists in the backend.
 - **MySQL notification pruning fixed:** MySQL cannot modify the table that invoked a trigger (ERROR 1442), so the old trigger was fundamentally invalid. Replaced `sql-scripts/make-notification-deleting-trigger.sql` with `sql-scripts/mysql/create-notification-pruning.sql`: a `prune_notifications` stored procedure plus hourly `prune_notifications_event` using `notification_time` (the old SQL referenced non-existent `created_at`). Requires MySQL Event Scheduler enabled (`SET GLOBAL event_scheduler = ON;`).
@@ -63,6 +62,7 @@ Fully resolved findings (C-02, C-04, C-06, C-07, C-08, C-11, C-24, C-25, C-31) w
 - **User DTO responses and password exposure fixed:** `GET /user/getUserByUserId` and `POST /user/updateUserProfile` now return `UserDTO` via `UserToDtoMapper` instead of the raw `User` entity. Added `@JsonIgnore` on `User.password` as defense in depth. Removed `password` and `role` from the frontend `User` response type.
 - **Account deletion connection cleanup fixed (C-06):** `ConnectionServiceImpl#deleteAllConnectionsByUserId` now performs one transactional bulk delete (`ConnectionRepository#deleteAllByUserId`: `followerId = :userId OR followeeId = :userId`) so both follower and followee rows are removed. Added `connections` foreign keys to `users(user_id)` with `ON DELETE CASCADE ON UPDATE CASCADE` plus a `followee_id` index in the MySQL and Neon scripts, and regenerated both `combined.sql` files. Posts and media remain untouched by account deletion, as intended.
 - **Unfollow fixed end-to-end (C-04):** `frontend/src/api/service/ConnectionService.ts#deleteConnectionByBothIds` now posts to `/connection/deleteConnectionByFollowerAndFolloweeId`, matching `ConnectionController`. The unfollow button in `frontend/src/components/connections/ConnectionItem.tsx` now calls `UnfollowUser`, stops click propagation so it does not navigate to the profile page, surfaces success/failure with a toast, and invalidates `["connections"]` queries after success. Errors from the request are also handled. Frontend typecheck and backend compile passed.
+- **Role authorities fixed (C-29):** `UserPrincipal#getAuthorities` now maps the user's assigned role from `User.role.roleName` (`ROLE_USER`, `ROLE_ADMIN`, etc.) instead of hardcoding `ROLE_USER`. No new roles were added and existing role data is used as-is. If a user has no role row, the principal gets no authorities instead of an incorrect default; access rules only require authentication, so login still works. Backend compile passed.
 - **Unread notification badge refreshed after read:** `NotificationPage.tsx` had a timer-registry bug: its effect cleanup cleared pending read timers but left their IDs in the `timeouts` ref, so after any list refetch (for example a WebSocket update or window refocus) unread notifications were never marked read again until a full page reload. Cleanup now resets the registry. `useGetUnreadNotificationsCount` now treats `0` as a valid response instead of throwing. A shared helper (`frontend/src/methods/NotificationMethods.ts`) marks a notification read and optimistically updates both the notification list cache and `["user-unread-notifications-count", userId]`, then invalidates both keys to resync. The observer marks visible unread items after 3 seconds, and clicking an item marks it read immediately. `SocketClient.tsx` now also invalidates the unread-count query when a WebSocket notification arrives, so the sidebar badge updates live.
 - **Followees and follow suggestions fixed (C-07):** `ConnectionServiceImpl#getUserFollowees` now reads the users the given user follows (`findAllByFollowerId`, mapping `followeeId`) instead of followers. `TimelineService#getFollowees` delegates to `getUserFollowees`, so `generateFollowSuggestions` passes actual followees to `getSuggestionsForFollowers` and excludes users the current user already follows (plus the user themself).
 - **Frontend WebSocket reload race fixed (no separate finding ID):** On reload, React StrictMode double-invoked the `App.tsx` effect. Cleanup called STOMP `disconnect()` while the old socket was still `CONNECTING`, causing `InvalidStateError: Failed to execute 'send' on 'WebSocket': Still in CONNECTING state`; a stale connect callback could also subscribe on the newer socket before it opened. `SocketClient.tsx` now tracks the active STOMP client/subscription, closes connecting raw sockets safely without sending a frame, ignores stale callbacks, and subscribes only when `client.connected` is true and `ws.readyState === WebSocket.OPEN`. `App.tsx` passes the connected client to `subscribeToNotifications`. Frontend typecheck passed.
@@ -354,18 +354,6 @@ Findings below are marked **[Partially resolved]** where some work was done; unm
 - **Recommended solution:** Externalize DB creds via env variables (`DB_URL`, `DB_USERNAME`, `DB_PASSWORD` with MySQL/Postgres profiles), fix compose, add Flyway/Liquibase migrations (including indexes/FKs/trigger/event), add frontend Dockerfile/nginx config and CI workflow running backend tests + frontend lint/build. Restrict DEBUG logging to dev profile.
 - **Expected benefits:** Reliable local/prod setup, safer secrets handling, automated quality checks.
 - **Potential regression risks:** Changing env var names breaks existing deployment scripts; coordinate docs and deployment configs. Migrations must baseline existing databases.
-
-<a id="c-29"></a>
-
-### C-29 — `UserPrincipal` hardcodes `ROLE_USER` authority regardless of assigned role
-- **Severity:** Low
-- **Category:** Security / Authorization design
-- **Relevant files/classes:** `authentication/internal/entity/UserPrincipal.java`, `authentication/internal/service/CustomUserDetailsService.java`, `sql-scripts/mysql/create-authentication-table.sql` / `sql-scripts/neon/create-authentication-table.sql` (`ROLE_ADMIN` seeded)
-- **Actual problem:** `UserPrincipal` builds authorities from a constant `ROLE_USER`; roles assigned in DB (including `ROLE_ADMIN`) are ignored. `User` eagerly loads `Role`. No admin functionality exists yet.
-- **Why it matters:** Future role-based authorization would behave incorrectly; misleading role data model.
-- **Recommended solution:** Map `user.getRole().getRoleName()` to `SimpleGrantedAuthority` (support null/default carefully), or remove unused `ROLE_ADMIN` seed/role complexity.
-- **Expected benefits:** Correct future RBAC foundation.
-- **Potential regression risks:** Must ensure every user has non-null role at login, or handle null without breaking existing users; currently addUser sets ROLE_USER, but existing rows might lack mapping.
 
 <a id="c-30"></a>
 

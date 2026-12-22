@@ -22,7 +22,11 @@ public class UserPrincipal implements UserDetails, AuthenticatedUser {
 
     @Override
     public Collection<? extends GrantedAuthority> getAuthorities() {
-        return Collections.singleton(new SimpleGrantedAuthority("ROLE_USER"));
+        Role role = user.getRole();
+        if (role == null || role.getRoleName() == null || role.getRoleName().isBlank()) {
+            return Collections.emptyList();
+        }
+        return Collections.singleton(new SimpleGrantedAuthority(role.getRoleName()));
     }
 
     @Override
